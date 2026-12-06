@@ -1,31 +1,17 @@
-"""Client-side spot filtering: dedup, spotter-tier matching, and the CW
+"""Client-side spot filtering: spotter-tier matching, and the CW
 mode-check fallback for profiles that don't mark server-side filtering as
 trustworthy (masterplan spec item 7).
 """
 
 from __future__ import annotations
 
-import time
-
 from spotter_win3.cluster import Spot
 
-DEDUP_WINDOW_SECONDS = 120.0
 
-
-class DedupCache:
-    """Suppresses the same call+band within a 2-minute window. Cluster spots
-    only — POTA spots are never deduped (spec item 8)."""
-
-    def __init__(self, window_seconds: float = DEDUP_WINDOW_SECONDS):
-        self._window = window_seconds
-        self._seen: dict[tuple[str, str], float] = {}
-
-    def is_duplicate(self, dx_call: str, band: str, now: float | None = None) -> bool:
-        now = time.monotonic() if now is None else now
-        key = (dx_call, band)
-        last = self._seen.get(key)
-        self._seen[key] = now
-        return last is not None and (now - last) < self._window
+def expand_spotters(bases: list[str]) -> set[str]:
+    """Each base call plus its "-#" RBN skimmer-node variant, upper-cased."""
+    names = {b.upper() for b in bases}
+    return names | {f"{n}-#" for n in names}
 
 
 def matches_spotter_tier(spotter: str, tier_members: set[str]) -> bool:

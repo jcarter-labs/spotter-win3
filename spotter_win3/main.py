@@ -36,7 +36,7 @@ from spotter_win3.cluster_profiles import (
     band_for_freq_mhz,
 )
 from spotter_win3.controls import ControlsPanel
-from spotter_win3.filters import DedupCache, is_cw_mode
+from spotter_win3.filters import expand_spotters, is_cw_mode, matches_spotter_tier
 from spotter_win3.pota import PotaSpot, PotaWorker
 from spotter_win3.scope_utils import RedrawGate, in_window
 from spotter_win3.spot_store import SpotStore
@@ -106,8 +106,7 @@ class App:
         self.root = root
         self.cfg = config_module.load()
         self.profile: ClusterProfile = PROFILES.get(self.cfg.cluster_profile, DEFAULT_PROFILE)
-        self.store = SpotStore()
-        self.dedup = DedupCache()
+        self.store = SpotStore(self.cfg.dx_merge_hz)
         self._connected = False
         self._last_pota_poll: float | None = None
         self._redraw = RedrawGate()
@@ -191,7 +190,16 @@ class App:
     def _start_worker(self) -> None:
         self.worker = ClusterWorker(self.profile, self.cfg.operator_callsign or "N0CALL")
         self.worker.start()
-        self.worker.set_filter_commands(self.profile.filter_commands(self.cfg.center_freq_mhz))
+        self.worker.set_filter_commands(self._filter_commands(self.cfg.center_freq_mhz))
+
+    def _tier_bases(self) -> list[str]:
+        return self.cfg.spotter_lists.get(self.cfg.spotter_tier) or []
+
+    def _tier_members(self) -> set[str]:
+        return expand_spotters(self._tier_bases())
+
+    def _filter_commands(self, freq_mhz: float) -> list[str]:
+        return self.profile.filter_commands(freq_mhz, self._tier_bases())
 
     def _poll(self) -> None:
         assert self.worker is not None
@@ -223,7 +231,7 @@ class App:
         # something changed or the slow fade refresh is due.
         if self._redraw.should_redraw(time.monotonic()):
             self.scope.render(
-                self.store.spots_for_feed("cluster"),
+                self.store.spots_for_feed("cluster", self._tier_members()),
                 self.store.spots_for_feed("pota"),
                 self.cfg.center_freq_mhz * 1000,
                 self.cfg.bandwidth_khz,
@@ -237,7 +245,7 @@ class App:
         center_khz = self.cfg.center_freq_mhz * 1000
         rbn_shown = sum(
             1
-            for s in self.store.spots_for_feed("cluster")
+            for s in self.store.spots_for_feed("cluster", self._tier_members())
             if in_window(s.freq_khz, center_khz, self.cfg.bandwidth_khz)
         )
         pota_shown = sum(
@@ -257,19 +265,23 @@ class App:
         # server-side mode filter (spec item 7) — currently only W4MYA.
         if not self.profile.cw_trustworthy and not is_cw_mode(spot):
             return
-        if self.dedup.is_duplicate(spot.dx_call, band):
+        # Client-side tier gate: authoritative on profiles with no verified
+        # server-side spotter clause, a backstop on NC7J.
+        if not matches_spotter_tier(spot.spotter, self._tier_members()):
             return
-        self.store.upsert(
+        outcome = self.store.upsert(
             spot.dx_call, band, "cluster", spot.freq_khz, spot.spotter, spot.comment
         )
-        self._redraw.mark_dirty()
+        # A merge only refreshes the fade; the slow fade tick repaints it.
+        if outcome != "merged":
+            self._redraw.mark_dirty()
 
     def _handle_pota_spot(self, spot: PotaSpot) -> None:
         try:
             band = band_for_freq_mhz(spot.freq_khz / 1000)
         except ValueError:
             return
-        # No dedup for POTA spots (spec item 8).
+        # No merging for POTA spots (spec item 8).
         self.store.upsert(
             spot.dx_call, band, "pota", spot.freq_khz, spot.spotter, spot.comment
         )
@@ -277,7 +289,7 @@ class App:
 
     def _on_set_band(self, freq_mhz: float) -> str | None:
         try:
-            commands = self.profile.filter_commands(freq_mhz)
+            commands = self._filter_commands(freq_mhz)
         except ValueError:
             return f"{freq_mhz} MHz is not in a known amateur band"
         self.cfg.center_freq_mhz = freq_mhz
@@ -300,11 +312,16 @@ class App:
     def _on_tier_change(self, tier: str) -> None:
         self.cfg.spotter_tier = tier
         config_module.save(self.cfg)
+        self._redraw.mark_dirty()
+        # The server-side spotter list must follow the tier; the store keeps
+        # its reports and the view filters them, so Local -> Regional -> Local
+        # loses nothing.
+        if self.worker:
+            self.worker.set_filter_commands(self._filter_commands(self.cfg.center_freq_mhz))
 
     def _on_clear(self) -> None:
         self._redraw.mark_dirty()
-        self.store = SpotStore()
-        self.dedup = DedupCache()
+        self.store = SpotStore(self.cfg.dx_merge_hz)
         self._connected = False
         if self.worker:
             self.worker.stop()
@@ -318,15 +335,9 @@ class App:
         self.profile = profile
         self.cfg.cluster_profile = profile.name
         config_module.save(self.cfg)
-        self.store = SpotStore()
-        # Dedup state must reset too, not just the store — otherwise a
-        # popular call+band already seen on the previous server within
-        # the last 2 minutes silently suppresses it as a "duplicate" on
-        # the new server, even though it's a genuinely new arrival from a
-        # different feed. Root cause of the operator's "zero spots for 5
-        # minutes on W4MYA" report — the cluster/filter/worker were all
-        # confirmed working live; this was the only layer left unreset.
-        self.dedup = DedupCache()
+        # A fresh store also resets merge state: a call+band already seen on
+        # the old server must not suppress a genuinely new arrival here.
+        self.store = SpotStore(self.cfg.dx_merge_hz)
         self._connected = False
         if self.worker:
             self.worker.stop()

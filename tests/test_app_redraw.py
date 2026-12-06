@@ -45,7 +45,7 @@ def pota_spot(call="W1POTA", freq_khz=14045.0):
     )
 
 
-class AppRedrawWiringTests(unittest.TestCase):
+class AppCase(unittest.TestCase):
     def setUp(self):
         try:
             self.root = tk.Tk()
@@ -75,6 +75,8 @@ class AppRedrawWiringTests(unittest.TestCase):
         self.app._poll()
         self.assertEqual(self.render.call_count, 1, "second tick should be idle")
 
+
+class AppRedrawWiringTests(AppCase):
     def test_idle_tick_does_not_render(self):
         self.app._poll()
         self.app._poll()
@@ -155,3 +157,83 @@ class AppRedrawWiringTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TierWiringTests(AppCase):
+    """Local/Regional behaviour through the real App (fake worker, no network)."""
+
+    def test_out_of_tier_spotter_rejected_client_side(self):
+        s = cluster_spot()
+        self.app.worker.incoming.put(("spot", Spot(**{**s.__dict__, "spotter": "VE6JY"})))
+        self.app._poll()
+        self.render.assert_not_called()
+        self.assertEqual(len(self.app.store), 0)
+
+    def test_tier_change_resends_server_filter_and_redraws(self):
+        self.app._on_tier_change("local")
+        self.assertIn("spotter = [W6YX,W6YX-#,AK6RI-1,AK6RI-1-#,N6TV,N6TV-#]",
+                      self.app.worker.commands[0])
+        self.assertRendersOnceThenIdle()
+
+    def test_regional_to_local_hides_regional_only_label_then_restores(self):
+        s = cluster_spot()
+        self.app.worker.incoming.put(("spot", Spot(**{**s.__dict__, "spotter": "N7TUG"})))
+        self.app._poll()
+        self.assertEqual(len(self.app.store.spots_for_feed("cluster", self.app._tier_members())), 1)
+        self.app._on_tier_change("local")
+        self.assertEqual(self.app.store.spots_for_feed("cluster", self.app._tier_members()), [])
+        self.app._on_tier_change("regional")
+        self.assertEqual(len(self.app.store.spots_for_feed("cluster", self.app._tier_members())), 1)
+
+    def test_tier_switch_keeps_pota_spots(self):
+        self.app.pota_worker.incoming.put(("spot", pota_spot()))
+        self.app._poll()
+        self.app._on_tier_change("local")
+        self.assertEqual(len(self.app.store.spots_for_feed("pota")), 1)
+
+    def test_merged_repeat_does_not_force_redraw(self):
+        self.app.worker.incoming.put(("spot", cluster_spot()))
+        self.app._poll()
+        self.render.reset_mock()
+        s = cluster_spot()
+        self.app.worker.incoming.put(("spot", Spot(**{**s.__dict__, "spotter": "W6YX"})))
+        self.app._poll()
+        self.render.assert_not_called()
+        self.assertEqual(self.app.store.counts.merged, 1)
+
+
+class ReplayTests(AppCase):
+    """Simulated 80 m burst (live bands were dead): VE6JY (not in any list)
+    spots first, then listed skimmers — the NOT SKIMDUPE failure mode."""
+
+    LINES = [  # (arrival s, spotter, freq, call)
+        (0, "VE6JY-#", 3532.0, "K7ABC"),   # out of tier: gated off client-side
+        (5, "N7TUG-#", 3532.1, "K7ABC"),   # first eligible -> shows at once
+        (9, "NG7M-#", 3532.0, "K7ABC"),    # merge
+        (14, "K7CO-#", 3532.2, "K7ABC"),   # merge
+        (20, "W6YX-#", 3540.0, "K7ABC"),   # QSY -> label moves
+        (25, "N6TV-#", 3545.0, "W1XYZ"),   # second station
+    ]
+
+    def _feed(self):
+        for t, spotter, f, call in self.LINES:
+            raw = f"DX de {spotter}:{f:>10.1f}  {call:<12} CW 14 dB 20 WPM CQ  2131Z"
+            spot = app_main.parse_spot_line(raw)
+            self.assertIsNotNone(spot)
+            with mock.patch.object(app_main.time, "monotonic", return_value=1000.0 + t):
+                self.app._handle_spot(spot)
+
+    def test_regional_replay(self):
+        self.app.cfg.center_freq_mhz = 3.55
+        self._feed()
+        view = {s.dx_call: s for s in self.app.store.spots_for_feed("cluster", self.app._tier_members())}
+        self.assertEqual({k: v.freq_khz for k, v in view.items()}, {"K7ABC": 3540.0, "W1XYZ": 3545.0})
+        self.assertEqual(view["K7ABC"].first_seen, 1020.0)
+        c = self.app.store.counts
+        self.assertEqual((c.unique, c.merged), (3, 2))   # K7ABC, QSY, W1XYZ ; 2 merges
+
+    def test_local_view_of_same_replay_shows_only_local_heard(self):
+        self._feed()
+        self.app.cfg.spotter_tier = "local"
+        view = {s.dx_call for s in self.app.store.spots_for_feed("cluster", self.app._tier_members())}
+        self.assertEqual(view, {"K7ABC", "W1XYZ"})  # post-QSY W6YX / N6TV are Local

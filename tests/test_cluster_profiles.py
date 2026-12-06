@@ -31,6 +31,17 @@ class NC7JProfileTests(unittest.TestCase):
             NC7J.filter_command(14.045), "set dx filter mode = cw and band = 20"
         )
 
+    def test_spotter_filter_has_no_skimdupe_and_lists_node_variants(self):
+        cmd = NC7J.filter_commands(3.55, ["W6YX", "N6TV"])[0]
+        self.assertIn("spotter = [W6YX,W6YX-#,N6TV,N6TV-#]", cmd)
+        self.assertIn("band = 80", cmd)
+        self.assertIn("not skimbusted", cmd)
+        self.assertNotIn("skimdupe", cmd.lower())
+
+    def test_other_dialects_ignore_spotters(self):
+        for p in (WA9PIE2, W3LPL, W4MYA):
+            self.assertEqual(p.filter_commands(3.55, ["W6YX"]), p.filter_commands(3.55))
+
     def test_cw_trustworthy(self):
         self.assertTrue(NC7J.cw_trustworthy)
 

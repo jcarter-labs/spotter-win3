@@ -21,7 +21,7 @@ class ConfigRoundTripTests(unittest.TestCase):
                 bandwidth_khz=50,
                 window_minutes=10,
                 spotter_tier="local",
-                spotter_lists={"local": ["W6YX", "N6TV-#"], "regional": []},
+                spotter_lists={"local": ["W6YX", "N6TV"], "regional": ["W6YX", "N6TV", "K7CO"]},
             )
             save(original, path)
             self.assertTrue(path.exists())
@@ -39,3 +39,21 @@ class ConfigRoundTripTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SpotterListDefaultsTests(unittest.TestCase):
+    def test_defaults_populated(self):
+        c = Config()
+        self.assertEqual(c.spotter_lists["local"], ["W6YX", "AK6RI-1", "N6TV"])
+        self.assertEqual(len(c.spotter_lists["regional"]), 13)
+        self.assertEqual(c.dx_merge_hz, 300)
+
+    def test_empty_saved_tiers_fall_back_to_defaults(self):
+        # Pre-change configs saved {"local": [], "regional": []}; loading
+        # them verbatim would filter out every spot.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            path.write_text('{"spotter_lists": {"local": [], "regional": []}}', encoding="utf-8")
+            c = load(path)
+            self.assertEqual(len(c.spotter_lists["local"]), 3)
+            self.assertEqual(len(c.spotter_lists["regional"]), 13)

@@ -63,15 +63,30 @@ def band_for_freq_mhz(freq_mhz: float) -> str:
     raise ValueError(f"{freq_mhz} MHz is not within a known HF amateur band")
 
 
-FilterDialect = Callable[[float], list[str]]
+# (center MHz, spotter names or None) -> commands
+FilterDialect = Callable[[float, "list[str] | None"], list[str]]
 
 
-def _ar_cluster_dialect(freq_mhz: float) -> list[str]:
+def _ar_cluster_dialect(freq_mhz: float, spotters: list[str] | None = None) -> list[str]:
     band = band_for_freq_mhz(freq_mhz)
-    return [f"set dx filter mode = cw and band = {band}"]
+    if not spotters:
+        return [f"set dx filter mode = cw and band = {band}"]
+    # No NOT SKIMDUPE: NC7J marks skimmer dupes across the whole node
+    # *before* the spotter list applies, so an out-of-tier skimmer that
+    # reports first would make every later in-tier report a "dupe" and
+    # the station would never show. The store merges repeats instead.
+    # UNVERIFIED in this repo until scripts/diag_verify_spotter_filter.py
+    # has been run live (clause syntax is from spotter-win4-port).
+    names = ",".join(name for base in spotters for name in (base, f"{base}-#"))
+    return [
+        f"set dx filter skimmer and skimwpm > 0 and not skimbusted "
+        f"and mode = cw and band = {band} and spotter = [{names}]"
+    ]
 
 
-def _dxspider_dialect(freq_mhz: float) -> list[str]:
+def _dxspider_dialect(freq_mhz: float, spotters: list[str] | None = None) -> list[str]:
+    # spotters ignored: no verified server-side spotter clause; the
+    # client-side tier check in App._handle_spot is authoritative.
     band = band_for_freq_mhz(freq_mhz)
     label = _DXSPIDER_BAND_LABELS[band]
     return [
@@ -106,7 +121,8 @@ _CC_CLUSTER_NON_CW_SLOTS = (
 )
 
 
-def _cc_cluster_dialect(freq_mhz: float) -> list[str]:
+def _cc_cluster_dialect(freq_mhz: float, spotters: list[str] | None = None) -> list[str]:
+    # spotters ignored — client-side tier check only (see _dxspider_dialect).
     band_for_freq_mhz(freq_mhz)  # raises ValueError out-of-band, for consistency
     return ["SET/FILTER DXBM/REJECT " + ",".join(_CC_CLUSTER_NON_CW_SLOTS)]
 
@@ -118,11 +134,15 @@ class ClusterProfile:
     cw_trustworthy: bool
     _dialect: FilterDialect
 
-    def filter_commands(self, center_freq_mhz: float) -> list[str]:
-        """All commands this profile needs sent for a band change. Use
-        this, not filter_command(), for anything issuing more than one
-        command (e.g. DXSpider's separate spots/rbn filters)."""
-        return self._dialect(center_freq_mhz)
+    def filter_commands(
+        self, center_freq_mhz: float, spotters: list[str] | None = None
+    ) -> list[str]:
+        """All commands this profile needs sent for a band or tier change.
+        Use this, not filter_command(), for anything issuing more than one
+        command (e.g. DXSpider's separate spots/rbn filters). ``spotters``
+        are base callsigns; only dialects with a verified server-side
+        spotter clause use them (NC7J)."""
+        return self._dialect(center_freq_mhz, spotters)
 
     def filter_command(self, center_freq_mhz: float) -> str:
         """Single-command convenience wrapper — preserved for backward

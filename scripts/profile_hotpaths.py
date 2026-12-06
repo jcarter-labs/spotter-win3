@@ -3,7 +3,7 @@ measured numbers rather than guesses. No network: spot lines are synthetic
 (same layout as the captured AR-Cluster lines in tests/test_cluster.py).
 
 Measures, per unit of work:
-  1. ingest   — parse -> queue -> band/CW/dedup -> store.upsert, per spot
+  1. ingest   — parse -> queue -> band/CW/merge -> store.upsert, per spot
   2. scans    — the O(n) per-tick work in App._poll besides rendering
   3. render   — per frame, in a real Tk window: BandScope.render() (artist
                 rebuild), Agg rasterize, and the blit of that buffer into
@@ -35,7 +35,7 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from spotter_win3.bandmap import BandScope
 from spotter_win3.cluster import parse_spot_line
 from spotter_win3.cluster_profiles import band_for_freq_mhz
-from spotter_win3.filters import DedupCache, is_cw_mode
+from spotter_win3.filters import is_cw_mode
 from spotter_win3.main import POLL_INTERVAL_MS
 from spotter_win3.scope_utils import FADE_REFRESH_SECONDS, RedrawGate, in_window
 from spotter_win3.spot_store import SpotStore
@@ -54,7 +54,7 @@ def _call(rng: random.Random) -> str:
 
 def make_spot_lines(n: int, seed: int = 0) -> list[str]:
     """``n`` AR-Cluster-format lines, in-band on 20 m, ~1/4 repeat callsigns
-    so the dedup path takes both branches. Deterministic for a given seed."""
+    so the merge path takes both branches. Deterministic for a given seed."""
     rng = random.Random(seed)
     pool = [_call(rng) for _ in range(max(10, n // 4))]
     lines = []
@@ -86,7 +86,7 @@ def populate_store(store: SpotStore, n_cluster: int, n_pota: int, now: float, se
 def bench_ingest(lines: list[str]) -> float:
     """Seconds per spot through the whole parse -> UI-thread path."""
     q: queue.Queue = queue.Queue()
-    dedup, store = DedupCache(), SpotStore()
+    store = SpotStore()
     t0 = time.perf_counter()
     for line in lines:  # worker thread side
         spot = parse_spot_line(line)
@@ -98,7 +98,7 @@ def bench_ingest(lines: list[str]) -> float:
         except queue.Empty:
             break
         band = band_for_freq_mhz(spot.freq_khz / 1000)
-        if not is_cw_mode(spot) or dedup.is_duplicate(spot.dx_call, band):
+        if not is_cw_mode(spot):
             continue
         store.upsert(spot.dx_call, band, "cluster", spot.freq_khz, spot.spotter, spot.comment)
     return (time.perf_counter() - t0) / len(lines)
