@@ -93,3 +93,33 @@ not fixed, since it's the operator's document.
    not source constants" — worth an explicit follow-on: document
    per-profile identity requirements (if any) in `cluster_profiles.py`'s
    module docstring, which it already does for filter dialects.
+
+## Addendum: Local/Regional spotters and DX merge (supersedes spec item 7 dedup)
+
+Source of the design: sibling repo `spotter-win4-port` (`artifacts/dx-deduplication.md`),
+read at the operator's explicit direction. Constitution C1 ("never from a prior
+implementation on another platform") was set aside for this change only; the
+code here is a re-implementation against win3's own store, not a copy.
+
+- **Tier is live.** `spotter_tier` now drives (a) a server-side `spotter = [...]`
+  clause on NC7J (each base call plus its `-#` node variant), re-sent on tier
+  change, band change and reconnect, and (b) a client-side membership gate for
+  every profile (authoritative on DXSpider/CC, which have no verified spotter clause).
+  Local = W6YX, AK6RI-1, N6TV; Regional = Local + 10 (13 total).
+- **No `NOT SKIMDUPE`.** NC7J flags dupes node-wide before the spotter list, so an
+  out-of-tier first report hides every later in-tier one. The 2-minute call+band
+  `DedupCache` is removed; the store merges same-call reports within ±300 Hz
+  (`dx_merge_hz`, anchored on the first frequency), refreshes fade on every
+  merge, and treats a larger offset as a QSY that moves the label.
+- **Tier view.** The store keeps the latest report per spotter; Local view
+  ignores regional-only reports (no label, no fade refresh), and switching
+  tiers loses nothing. POTA is unaffected.
+- **Verified:** unit + app-wiring + simulated 80 m replay tests (107 pass); NC7J
+  accepted and echoed the exact filter live (80 m, Regional).
+- **Not verified:** live delivery of listed-spotter spots (45 s on 80 m produced
+  zero spot lines — bands dead); live Local↔Regional switch; DXSpider/CC spotter
+  clauses (not attempted). Reports are ordered by arrival, not by spot time, so
+  an out-of-order report can't be detected. A slowly drifting signal (>300 Hz
+  from its first report) splits into a new label.
+- Existing `~/.config/spotter-win3/config.json` files with empty `spotter_lists`
+  fall back to the defaults on load.
