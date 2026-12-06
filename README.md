@@ -39,7 +39,7 @@ The flow: `masterplan-v2.md` + `spotter-linux.png` → "Build from masterplan-v2
 
 - **Task 0, environment:** venv, Tk, git identity, `gh` auth, repo name and visibility.
 - **Task 1, cluster connection:** telnet client and spot-line parser, verified live with diagnostic scripts in `scripts/` before any UI.
-- **Task 2, filters and config:** per-profile server-side filtering, client-side dedup (same call + band within 2 minutes) and mode-check fallback.
+- **Task 2, filters and config:** per-profile server-side filtering, client-side spotter-tier gate, per-call merge (±300 Hz; replaced the original 2-minute dedup) and mode-check fallback.
 - **Task 3, embedded controls:** band scope with the controls panel in the main window; filter setup dispatched off the UI thread.
 - **Task 4, POTA:** independent polling thread with its own render lane.
 - **Task 5, UI polish:** title, leader line, lane headers, mirrored POTA spine and ticks, status block.
@@ -50,7 +50,7 @@ Results: **65 unit tests pass** (`unittest discover`). Live checks against each 
 
 - **Real data beats the spec.** Long spotter callsigns ate the parser's padding, and W4MYA silently dropped spots for the placeholder callsign `N0CALL`. Both were found only against live servers, and each has a diagnostic or test pinned to it.
 - **Reconnect and counts need real checks.** The cluster worker originally exited on disconnect for good, and the "Shown" count included off-window spots. Both were fixed and re-verified live (see the queue).
-- **Cache state hides bugs.** The dedup cache was not reset on server switch or Clear, only the spot store, so switched servers looked empty.
+- **Cache state hides bugs.** The old dedup cache was not reset on server switch or Clear, only the spot store, so switched servers looked empty.
 - **A shared parent repo is a trap.** `~/Projects` is itself a git repo; a subproject without its own `.git` silently operates on it. Check `git rev-parse --show-toplevel` first.
 
 ## Known limitations

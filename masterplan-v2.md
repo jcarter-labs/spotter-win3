@@ -108,15 +108,17 @@ telnet DX cluster and from POTA activators on one frequency bandmap.
    hosts; on connection failure the next is tried automatically, and
    only an exhausted list reports to the operator. CW-only: server-side
    filter where a profile marks it trustworthy, client-side check as
-   the authoritative fallback otherwise. Dedup: suppress the same
-   call+band within 2 minutes (cluster spots only). Spotter tier: radio
-   group (Local = vetted core, Regional = larger superset), matched
-   client-side before dedup. Bandwidth options: 10/20/40/50/80/100 kHz.
+   the authoritative fallback otherwise. Merge: same-call cluster reports
+   within ±300 Hz of the first merge into one label and refresh its
+   fade; a larger offset is a QSY that moves the label (see
+   win3-addenda.md). Spotter tier: radio group (Local = W6YX, AK6RI-1,
+   N6TV; Regional = Local + 10), applied server-side on NC7J (never
+   `NOT SKIMDUPE`) and matched client-side on every profile. Bandwidth options: 10/20/40/50/80/100 kHz.
    Operator callsign, spotter lists, the filtered band set, and the
    host list are configuration inputs, not source constants.
 8. POTA lane: public API, no auth, CW-only, own thread/queue,
    60-second poll, same tick/declutter/leader-line rendering as RBN
-   (mirrored), no dedup.
+   (mirrored), no merging.
 9. Settings persist to `~/.config/<app>/config.json` on every platform
    — deliberately uniform, not OS-idiomatic. Settings are written on
    change, not only on clean exit.
@@ -128,14 +130,14 @@ telnet DX cluster and from POTA activators on one frequency bandmap.
 
 1. Concurrency: Tk main loop + one daemon worker thread per feed
    (cluster, POTA), each with its own queue, drained by the main
-   loop's ~200ms poll. Only cluster spots pass through the dedup cache.
+   loop's ~200ms poll. Only cluster spots are tier-gated and merged.
 2. Spot store: keyed by (call, band, feed) so cluster and POTA spots
    never evict each other; two independent render lanes, each clipped
    to the visible frequency window.
 3. Modules: main (UI/poll loop) · cluster (telnet, parser, spot model)
    · cluster profiles (per-server filter dialects) · POTA client (API
    worker) · bandmap (scope widget) · controls (panel + status) ·
-   filters (dedup) · spot store · config · scope utils.
+   filters (tier, CW) · spot store (merge) · config · scope utils.
 4. Filter-setup commands must dispatch off the UI thread — sending
    several commands inline blocks for seconds and reads as a hang.
 5. Known limitations to track: POTA poll age reports the last attempt,
@@ -160,7 +162,7 @@ remediation, and anything not listed here.
    verify live against a real server with a diagnostic script before
    building UI around it.
 2. Filter engine & config — per-profile server-side filtering plus
-   client-side dedup and mode-check fallback.
+   client-side spotter-tier and mode-check fallback.
 3. Embedded-controls UI — band scope with controls built into the main
    window, wired to live filter dispatch with no blocking. This is the
    first task that produces a runnable app: include the verified run
